@@ -201,17 +201,33 @@ export default function codexUsage(pi: ExtensionAPI) {
     statuslineRefreshTimer = undefined;
   };
 
+  const isStaleExtensionContextError = (error: unknown) =>
+    error instanceof Error && error.message.includes("extension ctx is stale");
+
+  const ignoreStaleExtensionContextError = (error: unknown) => {
+    if (!isStaleExtensionContextError(error)) throw error;
+  };
+
   const clearUsageStatusline = (ctx: ExtensionContext) => {
     statuslineRequestId += 1;
     clearStatuslineTimers();
-    ctx.ui.setStatus(STATUS_KEY, undefined);
+    try {
+      ctx.ui.setStatus(STATUS_KEY, undefined);
+    } catch (error) {
+      ignoreStaleExtensionContextError(error);
+    }
   };
 
   const scheduleTemporaryStatuslineClear = (ctx: ExtensionContext) => {
     if (statuslineClearTimer) clearTimeout(statuslineClearTimer);
     statuslineClearTimer = setTimeout(() => {
-      ctx.ui.setStatus(STATUS_KEY, undefined);
-      statuslineClearTimer = undefined;
+      try {
+        ctx.ui.setStatus(STATUS_KEY, undefined);
+      } catch (error) {
+        ignoreStaleExtensionContextError(error);
+      } finally {
+        statuslineClearTimer = undefined;
+      }
     }, REFRESH_INTERVAL_MS) as TimeoutHandle;
     statuslineClearTimer.unref?.();
   };
@@ -219,7 +235,9 @@ export default function codexUsage(pi: ExtensionAPI) {
   const scheduleStatuslineRefresh = (ctx: ExtensionContext) => {
     if (statuslineRefreshTimer) clearTimeout(statuslineRefreshTimer);
     statuslineRefreshTimer = setTimeout(() => {
-      void refreshCurrentCodexUsageStatusline(ctx, true);
+      void refreshCurrentCodexUsageStatusline(ctx, true).catch(
+        ignoreStaleExtensionContextError,
+      );
     }, REFRESH_INTERVAL_MS) as TimeoutHandle;
     statuslineRefreshTimer.unref?.();
   };
@@ -236,12 +254,16 @@ export default function codexUsage(pi: ExtensionAPI) {
       return;
     }
     statuslineCountdownTimer = setTimeout(() => {
-      if (isOpenAICodexModel(ctx.model)) {
-        ctx.ui.setStatus(
-          STATUS_KEY,
-          formatCodexUsageStatusline(report, ctx, model),
-        );
-        scheduleStatuslineCountdown(ctx, report, model);
+      try {
+        if (isOpenAICodexModel(ctx.model)) {
+          ctx.ui.setStatus(
+            STATUS_KEY,
+            formatCodexUsageStatusline(report, ctx, model),
+          );
+          scheduleStatuslineCountdown(ctx, report, model);
+        }
+      } catch (error) {
+        ignoreStaleExtensionContextError(error);
       }
     }, delayMs) as TimeoutHandle;
     statuslineCountdownTimer.unref?.();
@@ -266,9 +288,14 @@ export default function codexUsage(pi: ExtensionAPI) {
     if (options.blink) {
       ctx.ui.setStatus(STATUS_KEY, formatEmptyStatuslineBar(ctx));
       statuslineBlinkTimer = setTimeout(() => {
-        ctx.ui.setStatus(STATUS_KEY, text);
-        scheduleStatuslineCountdown(ctx, report, options.model);
-        statuslineBlinkTimer = undefined;
+        try {
+          ctx.ui.setStatus(STATUS_KEY, text);
+          scheduleStatuslineCountdown(ctx, report, options.model);
+        } catch (error) {
+          ignoreStaleExtensionContextError(error);
+        } finally {
+          statuslineBlinkTimer = undefined;
+        }
       }, REDRAW_BLINK_MS) as TimeoutHandle;
       statuslineBlinkTimer.unref?.();
     } else {
@@ -298,8 +325,15 @@ export default function codexUsage(pi: ExtensionAPI) {
   const refreshCurrentCodexUsageStatusline = async (
     ctx: ExtensionContext,
     force: boolean,
-    model = ctx.model,
+    model?: CodexUsageModel,
   ) => {
+    try {
+      model ??= ctx.model;
+    } catch (error) {
+      ignoreStaleExtensionContextError(error);
+      return;
+    }
+
     if (!isOpenAICodexModel(model)) {
       clearUsageStatusline(ctx);
       return;
@@ -323,8 +357,13 @@ export default function codexUsage(pi: ExtensionAPI) {
 
     const result = await queryCurrentUsage(ctx, model);
     if (requestId !== statuslineRequestId) return;
-    if (!isOpenAICodexModel(ctx.model)) {
-      clearUsageStatusline(ctx);
+    try {
+      if (!isOpenAICodexModel(ctx.model)) {
+        clearUsageStatusline(ctx);
+        return;
+      }
+    } catch (error) {
+      ignoreStaleExtensionContextError(error);
       return;
     }
 
